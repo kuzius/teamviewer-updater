@@ -1,6 +1,6 @@
 # TeamViewer updater (ESET PROTECT)
 
-Updates the TeamViewer Full or Host client on managed Windows machines to **15.83 or later**, the fix for [TeamViewer bulletin TV-2026-1011](https://www.teamviewer.com/en/resources/trust-center/security-bulletins/TV-2026-1011/). It is deployed through an ESET PROTECT Cloud **Run Command** task, runs as SYSTEM, and works on both domain-joined and workgroup machines.
+Updates the TeamViewer Full or Host client on managed Windows machines to the **latest release**. It never accepts less than **15.83**, the fix for [TeamViewer bulletin TV-2026-1011](https://www.teamviewer.com/en/resources/trust-center/security-bulletins/TV-2026-1011/). It is deployed through an ESET PROTECT Cloud **Run Command** task, runs as SYSTEM, and works on both domain-joined and workgroup machines.
 
 | File | What it does |
 |---|---|
@@ -12,8 +12,8 @@ Updates the TeamViewer Full or Host client on managed Windows machines to **15.8
 
 The script:
 1. Finds TeamViewer Full or Host (32- or 64-bit) in the registry.
-2. Exits if TeamViewer isn't installed or is already patched.
-3. Downloads the official installer from `download.teamviewer.com` and checks its Authenticode signature.
+2. Exits if TeamViewer isn't installed.
+3. Downloads the current official installer from `download.teamviewer.com`, checks its Authenticode signature, and exits if it isn't newer than the installed version.
 4. Installs silently, then confirms the new version.
 
 Each run is logged to `C:\ProgramData\TeamViewerUpdate\update.log`.
@@ -42,13 +42,14 @@ Pass these to either builder with `-ScriptArgs`.
 | `-SkipIfSessionActive` | Skips a machine while someone is connected *into* it, so a live support session isn't dropped. That machine exits with code 10; run the task again later. |
 | `-InstallerPath <path>` | Uses your own installer (.exe or .msi) instead of downloading one. A UNC path only works on domain-joined machines. |
 | `-AllowMajorUpgrade` | Lets v13/v14 installs upgrade to v15. **Check your licence first.** |
-| `-MinimumVersion <ver>` | Sets the version to update to. Default: `15.83`. |
+| `-MinimumVersion <ver>` | Sets the lowest version accepted after the run. Default: `15.83`. |
+| `-MinimumOnly` | Only updates machines below `-MinimumVersion`, instead of updating every machine to the latest release. |
 
 ## Target and trigger
 
 1. Run it first on a pilot static group of 3–5 machines that includes both Full and Host installs.
 2. Then target a dynamic group with the rule **Installed software → Application name → contains → `TeamViewer`**.
-3. Use the trigger **ASAP**. Add a daily CRON trigger for a few days so machines that were offline get updated too.
+3. Use the trigger **ASAP**. Add a daily CRON trigger for a few days so machines that were offline get updated too. In the default mode, each run downloads the installer (about 80 MB) on every machine, so remove the daily trigger once the rollout is done.
 
 ## Exit codes
 
@@ -56,7 +57,7 @@ ESET marks the task **failed** on any non-zero exit code.
 
 | Code | Meaning |
 |---|---|
-| 0 | Updated, already patched, or TeamViewer isn't installed |
+| 0 | Updated, already on the latest version, or TeamViewer isn't installed |
 | 10 | Skipped because of an active remote session |
 | 20 | Needs manual work: Win7/8 (needs the 15.64.10 legacy build) or a v13/v14 install |
 | 30 | TeamViewer installer download or signature check failed. Check the proxy/firewall rules for `download.teamviewer.com` |

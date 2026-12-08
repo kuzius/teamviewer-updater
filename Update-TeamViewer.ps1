@@ -1,19 +1,22 @@
 <#
 .SYNOPSIS
-    Updates an installed TeamViewer (Full or Host) client to a patched version.
+    Updates an installed TeamViewer (Full or Host) client to the latest release
+    (default), or only up to a minimum patched version (-MinimumOnly).
     Built for TeamViewer bulletin TV-2026-1011 (fixed in 15.83), deployable via
     an ESET PROTECT "Run Command" client task (runs as SYSTEM).
 
 .DESCRIPTION
     - Detects TeamViewer Full / Host, 32- or 64-bit, from the Uninstall registry keys.
-    - Does nothing if TeamViewer is absent or already >= MinimumVersion.
+    - Does nothing if TeamViewer is absent.
+    - Default: downloads the current official installer and installs it when it is
+      newer than the installed version. -MinimumOnly: acts only below MinimumVersion.
     - Downloads the official installer from download.teamviewer.com (or uses
       -InstallerPath, e.g. a UNC share / your own MSI), verifies its Authenticode
       signature, installs silently and re-checks the version.
     - Logs to C:\ProgramData\TeamViewerUpdate\update.log
 
     Exit codes (ESET marks non-zero as a failed task):
-      0  updated OK, already patched, or TeamViewer not installed
+      0  updated OK, already up to date, or TeamViewer not installed
       10 active remote session and -SkipIfSessionActive set (re-run later)
       20 legacy OS / major version needs manual handling (see log)
       30 download or signature check failed
@@ -29,7 +32,8 @@
 #>
 [CmdletBinding()]
 param(
-    [version]$MinimumVersion = '15.83',
+    [version]$MinimumVersion = '15.83',     # security floor; result must be at least this
+    [switch]$MinimumOnly,                   # only update machines below MinimumVersion (skip 'latest')
     [string]$InstallerPath,                 # optional: local/UNC .exe or .msi instead of downloading
     [switch]$SkipIfSessionActive,           # don't kill a live incoming support session
     [switch]$AllowMajorUpgrade,             # allow v13/v14 -> v15 (check licensing first!)
@@ -47,6 +51,14 @@ function Write-Log([string]$Message, [string]$Level = 'INFO') {
     Write-Output $line   # shows up in ESET task output
 }
 
+function ConvertTo-Version3($v) {
+    # Normalise to Major.Minor.Build so '15.84.7.0' equals '15.84.7'
+    $m = [regex]::Match([string]$v, '(\d+)\.(\d+)(?:\.(\d+))?')
+    if (-not $m.Success) { return $null }
+    $b = if ($m.Groups[3].Success) { [int]$m.Groups[3].Value } else { 0 }
+    New-Object version ([int]$m.Groups[1].Value), ([int]$m.Groups[2].Value), $b
+}
+
 function Get-TeamViewerInstall {
     $keys = @(
         'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -58,7 +70,7 @@ function Get-TeamViewerInstall {
             $loc = if ($_.InstallLocation) { $_.InstallLocation } else { Split-Path ($_.UninstallString -replace '"', '') -Parent }
             [pscustomobject]@{
                 Name        = $_.DisplayName
-                Version     = [version]($_.DisplayVersion -replace '[^\d\.]', '')
+                Version     = ConvertTo-Version3 $_.DisplayVersion
                 IsHost      = $_.DisplayName -like 'TeamViewer Host*'
                 Is32Bit     = ($_.PSPath -like '*WOW6432Node*') -or ($loc -like '*Program Files (x86)*')
                 IsMsi       = [bool]$_.WindowsInstaller
@@ -68,7 +80,8 @@ function Get-TeamViewerInstall {
 }
 
 try {
-    Write-Log "==== Run on $env:COMPUTERNAME, target >= $MinimumVersion ===="
+    $mode = if ($MinimumOnly) { "minimum $MinimumVersion" } else { "latest (floor $MinimumVersion)" }
+    Write-Log "==== Run on $env:COMPUTERNAME, mode: $mode ===="
 
     $tv = Get-TeamViewerInstall
     if (-not $tv) { Write-Log 'TeamViewer not installed - nothing to do.'; exit 0 }
@@ -76,11 +89,13 @@ try {
     Write-Log ("Found {0} {1} ({2}, {3})" -f $tv.Name, $tv.Version,
         $(if ($tv.Is32Bit) { 'x86' } else { 'x64' }), $(if ($tv.IsMsi) { 'MSI' } else { 'EXE' }))
 
-    if ($tv.Version -ge $MinimumVersion) { Write-Log 'Already patched.'; exit 0 }
+    $patched = $tv.Version -ge $MinimumVersion
+    if ($patched -and $MinimumOnly) { Write-Log 'Already patched (MinimumOnly).'; exit 0 }
 
     # --- Legacy cases the current installer can't fix ---------------------------
     $osVer = [Environment]::OSVersion.Version
     if ($osVer.Major -lt 10) {
+        if ($patched) { Write-Log "Windows ${osVer}: already >= $MinimumVersion; latest TeamViewer is not supported on this OS - leaving as is."; exit 0 }
         Write-Log "Windows $osVer (pre-Win10): current TeamViewer won't install. Patch manually to 15.64.10 (legacy fix line)." 'WARN'
         exit 20
     }
@@ -127,6 +142,27 @@ try {
     }
     Write-Log "Signature OK: $($sig.SignerCertificate.Subject)"
 
+    # --- Is the installer actually newer? ---------------------------------------
+    $instVer = $null
+    if ($installer -notlike '*.msi') {
+        $vi = (Get-Item $installer).VersionInfo
+        foreach ($cand in $vi.ProductVersion, $vi.FileVersion) {
+            $v = ConvertTo-Version3 $cand
+            if ($v -and $v.Major -ge 15) { $instVer = $v; break }
+        }
+    }
+    if ($instVer) {
+        Write-Log "Installer version: $instVer"
+        if ($tv.Version -ge $instVer) {
+            if ($patched) { Write-Log 'Already on the latest version.'; exit 0 }
+            Write-Log "Installer ($instVer) is not newer than installed ($($tv.Version)), which is below $MinimumVersion." 'ERROR'
+            exit 40
+        }
+    } else {
+        Write-Log 'Could not read the installer version - installing anyway.' 'WARN'
+    }
+    $required = if ($instVer -and $instVer -gt $MinimumVersion) { $instVer } else { $MinimumVersion }
+
     # --- Install ----------------------------------------------------------------
     if ($installer -like '*.msi') {
         $msiLog = Join-Path $LogDir 'msi_install.log'
@@ -151,8 +187,8 @@ try {
     # --- Verify -----------------------------------------------------------------
     Start-Sleep -Seconds 5
     $after = Get-TeamViewerInstall
-    if (-not $after -or $after.Version -lt $MinimumVersion) {
-        Write-Log "Post-install version is $($after.Version) - still below $MinimumVersion." 'ERROR'
+    if (-not $after -or $after.Version -lt $required) {
+        Write-Log "Post-install version is $($after.Version) - still below $required." 'ERROR'
         exit 40
     }
 
