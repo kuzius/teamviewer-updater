@@ -25,9 +25,10 @@ param(
     [string]$Commit,                       # default: current local HEAD (must be pushed)
     [string]$ScriptArgs = '',
     [string]$ScriptName = 'Update-TeamViewer.ps1',
-    [string]$OutFile    = (Join-Path $PSScriptRoot 'eset-command.txt')
+    [string]$OutFile
 )
 $ErrorActionPreference = 'Stop'
+if (-not $OutFile) { $OutFile = Join-Path $PSScriptRoot 'eset-command.txt' }
 
 if (-not $Commit) { $Commit = (git -C $PSScriptRoot rev-parse HEAD).Trim() }
 if ($Commit -notmatch '^[0-9a-f]{40}$') { throw "Commit must be a full 40-char SHA, got '$Commit'." }

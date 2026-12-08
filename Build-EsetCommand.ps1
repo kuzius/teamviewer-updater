@@ -10,11 +10,13 @@
     .\Build-EsetCommand.ps1 -ScriptArgs '-SkipIfSessionActive'
 #>
 param(
-    [string]$ScriptPath = (Join-Path $PSScriptRoot 'Update-TeamViewer.ps1'),
+    [string]$ScriptPath,
     [string]$ScriptArgs = '',
-    [string]$OutFile    = (Join-Path $PSScriptRoot 'eset-command.txt')
+    [string]$OutFile
 )
 
+if (-not $ScriptPath) { $ScriptPath = Join-Path $PSScriptRoot 'Update-TeamViewer.ps1' }
+if (-not $OutFile)    { $OutFile    = Join-Path $PSScriptRoot 'eset-command.txt' }
 $bytes = [IO.File]::ReadAllBytes($ScriptPath)
 $ms = New-Object IO.MemoryStream
 $gz = New-Object IO.Compression.GZipStream($ms, [IO.Compression.CompressionMode]::Compress)
