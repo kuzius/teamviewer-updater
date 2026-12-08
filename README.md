@@ -19,6 +19,12 @@ The script:
 
 Each run is logged to `C:\ProgramData\TeamViewerUpdate\update.log`.
 
+### MSI-installed TeamViewer
+
+TeamViewer's EXE installer refuses to update an MSI installation: it exits with code 2. For MSI installs, the script instead downloads TeamViewer's official `TeamViewer_MSI64.zip` (or `TeamViewer_MSI32.zip`), extracts `Full\TeamViewer_Full.msi` or `Host\TeamViewer_Host.msi`, and checks its signature. It reads the MSI's `ProductVersion` and installs only if that is newer than the installed version, using `msiexec /qn`.
+
+Pass `-CustomConfigId <id>` to keep your custom module's configuration. The ID is the last part of your `https://get.teamviewer.com/<id>` link. Keep the ID in the ESET command rather than in this repo.
+
 ## Deploy from GitHub
 
 1. Commit and push any changes.
@@ -45,6 +51,8 @@ Pass these to either builder with `-ScriptArgs`.
 | `-AllowMajorUpgrade` | Lets v13/v14 installs upgrade to v15. **Check your licence first.** |
 | `-MinimumVersion <ver>` | Sets the lowest version accepted after the run. Default: `15.83`. |
 | `-MinimumOnly` | Only updates machines below `-MinimumVersion`, instead of updating every machine to the latest release. |
+| `-CustomConfigId <id>` | For MSI installs: passed as `CUSTOMCONFIGID=<id>` so the custom module's configuration is kept. |
+| `-MsiArguments '<props>'` | For MSI installs: extra msiexec properties, for example `SETTINGSFILE="C:\path\settings.tvopt"`. |
 
 ## Target and trigger
 
@@ -60,7 +68,7 @@ ESET marks the task **failed** on any non-zero exit code.
 |---|---|
 | 0 | Updated, already on the latest version, or TeamViewer isn't installed |
 | 10 | Skipped because of an active remote session |
-| 20 | Needs manual work: Win7/8 (needs the 15.64.10 legacy build) or a v13/v14 install |
+| 20 | Needs manual work: Win7/8 (needs the 15.64.10 legacy build), a v13/v14 install, or an MSI install given an EXE via `-InstallerPath` |
 | 30 | TeamViewer installer download or signature check failed. Check the proxy/firewall rules for `download.teamviewer.com` |
 | 31 | The script couldn't be downloaded from GitHub |
 | 32 | The script from GitHub didn't match the pinned hash, so it wasn't run |

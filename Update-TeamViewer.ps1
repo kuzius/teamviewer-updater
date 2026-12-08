@@ -37,6 +37,8 @@ param(
     [string]$InstallerPath,                 # optional: local/UNC .exe or .msi instead of downloading
     [switch]$SkipIfSessionActive,           # don't kill a live incoming support session
     [switch]$AllowMajorUpgrade,             # allow v13/v14 -> v15 (check licensing first!)
+    [string]$CustomConfigId,                # MSI installs: CUSTOMCONFIGID from your custom module (get.teamviewer.com/<id>)
+    [string]$MsiArguments,                  # MSI installs: extra msiexec properties, e.g. 'SETTINGSFILE="C:\x.tvopt"'
     [int]$InstallTimeoutSec = 600
 )
 
@@ -83,6 +85,24 @@ function Get-RemoteFingerprint($Url) {
         if (-not ($parts -join '')) { return $null }
         $parts -join '|'
     } catch { $null }
+}
+
+function Get-MsiProductVersion($Path) {
+    $wi = $db = $view = $rec = $null
+    try {
+        $wi   = New-Object -ComObject WindowsInstaller.Installer
+        $db   = $wi.OpenDatabase($Path, 0)   # 0 = read-only
+        $view = $db.OpenView("SELECT Value FROM Property WHERE Property='ProductVersion'")
+        [void]$view.Execute()
+        $rec  = $view.Fetch()
+        $val  = if ($rec) { [string]$rec.StringData(1) }
+        [void]$view.Close()
+        return $val
+    } catch { Write-Log "Could not read MSI version: $($_.Exception.Message)" 'WARN'; $null }
+    finally {
+        foreach ($o in $rec, $view, $db, $wi) { if ($o) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($o) } }
+        [GC]::Collect(); [GC]::WaitForPendingFinalizers()   # release the file handle before msiexec opens it
+    }
 }
 
 function Get-Sha256($Path) {
@@ -151,10 +171,19 @@ try {
         try { Copy-Item -Path $InstallerPath -Destination $installer } catch { Write-Log "Cannot read installer: $($_.Exception.Message)" 'ERROR'; exit 30 }
         Write-Log "Using supplied installer $InstallerPath"
     } else {
-        $file = if ($tv.IsHost) { 'TeamViewer_Host_Setup' } else { 'TeamViewer_Setup' }
-        if (-not $tv.Is32Bit) { $file += '_x64' }
-        $url = "https://download.teamviewer.com/download/$file.exe"
-        $installer = Join-Path $work "$file.exe"
+        if ($tv.IsMsi) {
+            # MSI-managed installs can only be updated by an MSI (the EXE exits with code 2).
+            $arch = if ($tv.Is32Bit) { '32' } else { '64' }
+            $url = "https://download.teamviewer.com/download/version_15x/TeamViewer_MSI$arch.zip"
+            $download = Join-Path $work "TeamViewer_MSI$arch.zip"
+            if (-not $CustomConfigId) { Write-Log 'MSI install and no -CustomConfigId given: custom configuration/branding may be reset by the update.' 'WARN' }
+        } else {
+            $file = if ($tv.IsHost) { 'TeamViewer_Host_Setup' } else { 'TeamViewer_Setup' }
+            if (-not $tv.Is32Bit) { $file += '_x64' }
+            $url = "https://download.teamviewer.com/download/$file.exe"
+            $download = Join-Path $work "$file.exe"
+        }
+        $installer = $download
 
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $ProgressPreference = 'SilentlyContinue'   # makes Invoke-WebRequest much faster on PS 5.1
@@ -172,10 +201,32 @@ try {
 
         Write-Log "Downloading $url"
         try {
-            Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing -TimeoutSec 300
+            Invoke-WebRequest -Uri $url -OutFile $download -UseBasicParsing -TimeoutSec 600
         } catch {
             Write-Log "Download failed: $($_.Exception.Message)" 'ERROR'; exit 30
         }
+
+        if ($tv.IsMsi) {
+            $want = if ($tv.IsHost) { 'Host' } else { 'Full' }
+            $extract = Join-Path $work 'msi'
+            try {
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                [IO.Compression.ZipFile]::ExtractToDirectory($download, $extract)
+            } catch { Write-Log "Could not extract MSI zip: $($_.Exception.Message)" 'ERROR'; exit 30 }
+            $msis = @(Get-ChildItem -Path $extract -Recurse -Filter '*.msi')
+            $installer = $msis | Where-Object { $_.FullName.Substring($extract.Length) -match $want } |
+                Select-Object -First 1 -ExpandProperty FullName
+            if (-not $installer) {
+                Write-Log "No $want MSI in the zip. Found: $(($msis | ForEach-Object { $_.FullName.Substring($extract.Length) }) -join ', ')" 'ERROR'
+                exit 30
+            }
+            Write-Log "Using $($installer.Substring($extract.Length)) from the MSI zip"
+        }
+    }
+
+    if ($tv.IsMsi -and $installer -notlike '*.msi') {
+        Write-Log 'Existing install is MSI-managed; an EXE installer cannot update it. Use an .msi.' 'ERROR'
+        exit 20
     }
 
     # --- Verify signature -------------------------------------------------------
@@ -188,7 +239,10 @@ try {
 
     # --- Is the installer actually newer? ---------------------------------------
     $instVer = $null
-    if ($installer -notlike '*.msi') {
+    if ($installer -like '*.msi') {
+        $v = ConvertTo-Version3 (Get-MsiProductVersion $installer)
+        if ($v -and $v.Major -ge 15) { $instVer = $v }
+    } else {
         $vi = (Get-Item $installer).VersionInfo
         foreach ($cand in $vi.ProductVersion, $vi.FileVersion) {
             $v = ConvertTo-Version3 $cand
@@ -219,9 +273,11 @@ try {
     if ($installer -like '*.msi') {
         $msiLog = Join-Path $LogDir 'msi_install.log'
         $exe  = "$env:SystemRoot\System32\msiexec.exe"
-        $argList = "/i `"$installer`" /qn /norestart /l*v `"$msiLog`""
+        $argList = "/i `"$installer`" /qn /norestart"
+        if ($CustomConfigId) { $argList += " CUSTOMCONFIGID=$CustomConfigId" }
+        if ($MsiArguments)   { $argList += " $MsiArguments" }
+        $argList += " /l*v `"$msiLog`""
     } else {
-        if ($tv.IsMsi) { Write-Log 'Existing install is MSI; updating with EXE installer (pass -InstallerPath <msi> to keep it MSI-managed).' 'WARN' }
         $exe  = $installer
         $argList = '/S /norestart'
     }
@@ -234,7 +290,7 @@ try {
         exit 40
     }
     Write-Log "Installer exit code: $($p.ExitCode)"
-    if ($p.ExitCode -notin 0, 3010) { exit 40 }
+    if ($p.ExitCode -notin 0, 3010, 1641) { exit 40 }
 
     # --- Verify -----------------------------------------------------------------
     Start-Sleep -Seconds 5
