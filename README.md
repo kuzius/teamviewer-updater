@@ -15,7 +15,7 @@ The script:
 2. Exits if TeamViewer isn't installed.
 3. Checks whether the official installer on `download.teamviewer.com` has changed since its last successful install on this machine (a header-only request). If it hasn't, and the installed version is unchanged, it exits without downloading.
 4. Otherwise downloads the installer, checks its Authenticode signature, and skips it if it's the same file as last time (SHA-256).
-5. Installs silently, confirms the new version, and records the installer's fingerprint and hash in `C:ProgramDataTeamViewerUpdatestate.json`.
+5. Installs silently, confirms the new version, and records the installer's fingerprint and hash in `C:\ProgramData\TeamViewerUpdate\state.json`.
 
 Each run is logged to `C:\ProgramData\TeamViewerUpdate\update.log`.
 
