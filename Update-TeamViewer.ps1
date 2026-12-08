@@ -59,6 +59,38 @@ function ConvertTo-Version3($v) {
     New-Object version ([int]$m.Groups[1].Value), ([int]$m.Groups[2].Value), $b
 }
 
+# TeamViewer's setup EXE carries no version info, so we remember what we installed:
+# the download's HTTP fingerprint (ETag/Last-Modified/size), its SHA-256 and the
+# resulting version. If none of that changed, the machine is already current.
+$StateFile = Join-Path $LogDir 'state.json'
+
+function Read-State {
+    try { if (Test-Path $StateFile) { return Get-Content $StateFile -Raw | ConvertFrom-Json } } catch {}
+    $null
+}
+
+function Save-State($Url, $Fingerprint, $Sha256, $Version) {
+    [pscustomobject]@{
+        Url = $Url; Fingerprint = $Fingerprint; InstallerSha256 = $Sha256
+        InstalledVersion = [string]$Version; Updated = (Get-Date -Format s)
+    } | ConvertTo-Json | Set-Content -Path $StateFile -Encoding UTF8
+}
+
+function Get-RemoteFingerprint($Url) {
+    try {
+        $r = Invoke-WebRequest -Uri $Url -Method Head -UseBasicParsing -TimeoutSec 30
+        $parts = foreach ($h in 'ETag', 'Last-Modified', 'Content-Length') { [string]($r.Headers[$h] -join ',') }
+        if (-not ($parts -join '')) { return $null }
+        $parts -join '|'
+    } catch { $null }
+}
+
+function Get-Sha256($Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $fs = [IO.File]::OpenRead($Path)
+    try { -join ($sha.ComputeHash($fs) | ForEach-Object { $_.ToString('X2') }) } finally { $fs.Dispose() }
+}
+
 function Get-TeamViewerInstall {
     $keys = @(
         'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -126,6 +158,18 @@ try {
 
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $ProgressPreference = 'SilentlyContinue'   # makes Invoke-WebRequest much faster on PS 5.1
+
+        # Cheap check first: same download as our last successful install?
+        $state = Read-State
+        $fingerprint = Get-RemoteFingerprint $url
+        if ($fingerprint) { Write-Log "Remote installer fingerprint: $fingerprint" }
+        if ($patched -and $fingerprint -and $state -and $state.InstalledVersion -and
+            $state.Url -eq $url -and $state.Fingerprint -eq $fingerprint -and
+            $tv.Version -ge (ConvertTo-Version3 $state.InstalledVersion)) {
+            Write-Log "Installer unchanged since last install ($($state.InstalledVersion)) - up to date, no download needed."
+            exit 0
+        }
+
         Write-Log "Downloading $url"
         try {
             Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing -TimeoutSec 300
@@ -159,7 +203,15 @@ try {
             exit 40
         }
     } else {
-        Write-Log 'Could not read the installer version - installing anyway.' 'WARN'
+        $installerSha = Get-Sha256 $installer
+        if ($url -and $patched -and $state -and $state.InstalledVersion -and
+            $state.InstallerSha256 -eq $installerSha -and
+            $tv.Version -ge (ConvertTo-Version3 $state.InstalledVersion)) {
+            Write-Log "Same installer as last install ($($state.InstalledVersion)) - up to date."
+            Save-State $url $fingerprint $installerSha $tv.Version   # refresh fingerprint so next run skips the download
+            exit 0
+        }
+        Write-Log 'Installer has no version info and does not match the last install - installing.'
     }
     $required = if ($instVer -and $instVer -gt $MinimumVersion) { $instVer } else { $MinimumVersion }
 
@@ -195,7 +247,12 @@ try {
     $svc = Get-Service -Name 'TeamViewer' -ErrorAction SilentlyContinue
     if ($svc -and $svc.Status -ne 'Running') { Start-Service -Name 'TeamViewer' -ErrorAction SilentlyContinue }
 
-    Write-Log "SUCCESS: $($tv.Version) -> $($after.Version)"
+    if ($url) {
+        if (-not $installerSha) { $installerSha = Get-Sha256 $installer }
+        Save-State $url $fingerprint $installerSha $after.Version
+    }
+    if ($after.Version -eq $tv.Version) { Write-Log "SUCCESS: reinstalled $($after.Version) (was already current)." }
+    else { Write-Log "SUCCESS: $($tv.Version) -> $($after.Version)" }
     exit 0
 }
 catch {

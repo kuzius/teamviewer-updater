@@ -13,8 +13,9 @@ Updates the TeamViewer Full or Host client on managed Windows machines to the **
 The script:
 1. Finds TeamViewer Full or Host (32- or 64-bit) in the registry.
 2. Exits if TeamViewer isn't installed.
-3. Downloads the current official installer from `download.teamviewer.com`, checks its Authenticode signature, and exits if it isn't newer than the installed version.
-4. Installs silently, then confirms the new version.
+3. Checks whether the official installer on `download.teamviewer.com` has changed since its last successful install on this machine (a header-only request). If it hasn't, and the installed version is unchanged, it exits without downloading.
+4. Otherwise downloads the installer, checks its Authenticode signature, and skips it if it's the same file as last time (SHA-256).
+5. Installs silently, confirms the new version, and records the installer's fingerprint and hash in `C:ProgramDataTeamViewerUpdatestate.json`.
 
 Each run is logged to `C:\ProgramData\TeamViewerUpdate\update.log`.
 
@@ -49,7 +50,7 @@ Pass these to either builder with `-ScriptArgs`.
 
 1. Run it first on a pilot static group of 3–5 machines that includes both Full and Host installs.
 2. Then target a dynamic group with the rule **Installed software → Application name → contains → `TeamViewer`**.
-3. Use the trigger **ASAP**. Add a daily CRON trigger for a few days so machines that were offline get updated too. In the default mode, each run downloads the installer (about 80 MB) on every machine, so remove the daily trigger once the rollout is done.
+3. Use the trigger **ASAP**. Add a daily CRON trigger for a few days so machines that were offline get updated too. Once a machine is current, later runs only make a header-only request and download nothing until TeamViewer publishes a new installer. Each machine reinstalls once on its first run of this version, because it has no state file yet.
 
 ## Exit codes
 
