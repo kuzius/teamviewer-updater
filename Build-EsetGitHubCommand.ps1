@@ -56,7 +56,8 @@ $loader = "`$ErrorActionPreference='Stop';`$ProgressPreference='SilentlyContinue
           "`$d=Join-Path `$env:ProgramData 'TeamViewerUpdate';New-Item -ItemType Directory `$d -Force|Out-Null;" +
           "`$f=Join-Path `$d '$ScriptName';" +
           "try{Invoke-WebRequest -Uri '$url' -OutFile `$f -UseBasicParsing -TimeoutSec 120}catch{Write-Output ('Download failed: '+`$_.Exception.Message);exit 31};" +
-          "if((Get-FileHash `$f -Algorithm SHA256).Hash -ne '$hash'){Write-Output 'Hash mismatch - refusing to run';Remove-Item `$f -Force;exit 32};" +
+          "`$h=-join([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes(`$f))|ForEach-Object{`$_.ToString('X2')});" +
+          "if(`$h -ne '$hash'){Write-Output 'Hash mismatch - refusing to run';Remove-Item `$f -Force;exit 32};" +
           "& `$f $ScriptArgs;exit `$LASTEXITCODE"
 
 $cmd = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command `"$loader`""
